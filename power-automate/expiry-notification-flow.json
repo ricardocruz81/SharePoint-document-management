@@ -1,0 +1,131 @@
+{
+  "flows": [
+    {
+      "name": "New Document Notification",
+      "description": "Fires when a document is uploaded. Sets SubmittedDate, notifies owner, triggers approval for Policies and Contracts.",
+      "trigger": {
+        "type": "SharePoint_ItemCreated",
+        "inputs": {
+          "siteAddress": "https://yourorg.sharepoint.com/sites/documents",
+          "listName": "Organisation Documents"
+        }
+      },
+      "actions": [
+        {
+          "name": "Set_SubmittedDate",
+          "type": "SharePoint_UpdateItem",
+          "inputs": {
+            "SubmittedDate": "@utcNow()"
+          }
+        },
+        {
+          "name": "Notify_DocumentOwner",
+          "type": "SendEmail",
+          "inputs": {
+            "to": "@triggerBody()?['DocumentOwner']?['Email']",
+            "subject": "New Document Added: @{triggerBody()?['DocumentTitle']}",
+            "body": "<p>A new document has been added to the library.</p><p><b>Title:</b> @{triggerBody()?['DocumentTitle']}<br><b>Category:</b> @{triggerBody()?['DocumentCategory']}<br><b>Added by:</b> @{triggerBody()?['Author']?['DisplayName']}</p><p>Please review and update the status when ready.</p>",
+            "isHtml": true
+          }
+        },
+        {
+          "name": "Condition_PolicyOrContract",
+          "type": "Condition",
+          "expression": "@or(equals(triggerBody()?['DocumentCategory'], 'Policy'), equals(triggerBody()?['DocumentCategory'], 'Contract'))",
+          "trueActions": [
+            {
+              "name": "Start_FormalApproval",
+              "type": "Approvals_CreateAndWait",
+              "inputs": {
+                "approvalType": "Everyone must approve",
+                "title": "Approval Required: @{triggerBody()?['DocumentTitle']}",
+                "assignedTo": "@triggerBody()?['ApprovalAuthority']?['Email']",
+                "details": "Document: @{triggerBody()?['DocumentTitle']}\nCategory: @{triggerBody()?['DocumentCategory']}\nDepartment: @{triggerBody()?['Department']}"
+              }
+            },
+            {
+              "name": "Update_Status_Approved",
+              "type": "SharePoint_UpdateItem",
+              "inputs": {
+                "Status": "Active",
+                "ApprovalDate": "@utcNow()"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Document Expiry Warning",
+      "description": "Runs weekly. Finds documents expiring within 30 days and warns the owner. Sends escalation at 14 and 7 days.",
+      "trigger": {
+        "type": "Recurrence",
+        "recurrence": {
+          "frequency": "Week",
+          "interval": 1,
+          "schedule": { "weekDays": ["Monday"], "hours": [8] },
+          "timeZone": "GMT Standard Time"
+        }
+      },
+      "actions": [
+        {
+          "name": "GetItems_Expiring30Days",
+          "type": "SharePoint_GetItems",
+          "inputs": {
+            "siteAddress": "https://yourorg.sharepoint.com/sites/documents",
+            "listName": "Organisation Documents",
+            "filterQuery": "ExpiryDate le '@{addDays(utcNow(), 30)}' and ExpiryDate ge '@{utcNow()}' and Status ne 'Archived'",
+            "orderBy": "ExpiryDate asc"
+          }
+        },
+        {
+          "name": "Apply_ToEach_ExpiringDoc",
+          "type": "Foreach",
+          "foreach": "@body('GetItems_Expiring30Days')?['value']",
+          "actions": [
+            {
+              "name": "Calculate_DaysUntilExpiry",
+              "type": "Compose",
+              "inputs": "@div(sub(ticks(items('Apply_ToEach_ExpiringDoc')?['ExpiryDate']), ticks(utcNow())), 864000000000)"
+            },
+            {
+              "name": "Choose_EmailTemplate",
+              "type": "Switch",
+              "expression": "@if(lessOrEquals(outputs('Calculate_DaysUntilExpiry'), 7), 'URGENT', if(lessOrEquals(outputs('Calculate_DaysUntilExpiry'), 14), 'WARNING', 'NOTICE'))",
+              "cases": {
+                "URGENT": [{
+                  "name": "Email_UrgentExpiry",
+                  "type": "SendEmail",
+                  "inputs": {
+                    "to": "@items('Apply_ToEach_ExpiringDoc')?['DocumentOwner']?['Email']",
+                    "subject": "🔴 URGENT: Document Expires in @{outputs('Calculate_DaysUntilExpiry')} Days – @{items('Apply_ToEach_ExpiringDoc')?['DocumentTitle']}",
+                    "body": "<p><b>This document expires in @{outputs('Calculate_DaysUntilExpiry')} days and requires immediate action.</b></p><p>Please renew, archive, or update the expiry date in SharePoint immediately.</p>",
+                    "isHtml": true
+                  }
+                }],
+                "WARNING": [{
+                  "name": "Email_WarningExpiry",
+                  "type": "SendEmail",
+                  "inputs": {
+                    "subject": "⚠️ Document Expiring Soon – @{items('Apply_ToEach_ExpiringDoc')?['DocumentTitle']}",
+                    "body": "<p>This document expires in @{outputs('Calculate_DaysUntilExpiry')} days. Please review and take action.</p>",
+                    "isHtml": true
+                  }
+                }],
+                "NOTICE": [{
+                  "name": "Email_NoticeExpiry",
+                  "type": "SendEmail",
+                  "inputs": {
+                    "subject": "📋 Document Review Reminder – @{items('Apply_ToEach_ExpiringDoc')?['DocumentTitle']}",
+                    "body": "<p>This document is due to expire in @{outputs('Calculate_DaysUntilExpiry')} days. Please schedule a review.</p>",
+                    "isHtml": true
+                  }
+                }]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
